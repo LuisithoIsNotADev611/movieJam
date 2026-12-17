@@ -7,49 +7,136 @@ const server = http.createServer(app);
 const io = new Server(server);
 app.use(express.static(__dirname + '/public'));
 
-const rooms = new Map(); // se guarda en memoria: se borra al reiniciar
+const rooms = new Map(); // en memoria: se borra al reiniciar
+const colors = ['#ffc857', '#6ee7b7', '#7dd3fc', '#f9a8d4', '#c4b5fd', '#fca5a5', '#bef264', '#fdba74'];
+const actions = { bonk: 'le ha pegado a', abrazo: 'abraza a', tomate: 'le lanzó un tomate a', aplauso: 'aplaude a' };
+const emojis = ['😂', '❤️', '😮', '😢', '🔥', '👏'];
+const isUrl = u => typeof u === 'string' && u.length < 500 && /^https?:\/\//i.test(u);
 
-// Segundo en el que va la sala ahora mismo
 const now = r => r.time + (r.playing ? (Date.now() - r.at) / 1000 : 0);
-const snapshot = r => ({ url: r.url, playing: r.playing, time: now(r) });
+const snapshot = r => ({ n: r.n, url: r.url, playing: r.playing, time: now(r) });
+
+function play(r, url, autoplay) {
+  Object.assign(r, { n: r.n + 1, url, playing: autoplay, time: 0, at: Date.now() });
+  io.to(r.id).emit('state', snapshot(r));
+}
+const sendQueue = r => io.to(r.id).emit('queue', r.queue);
+const sendUsers = r => io.to(r.id).emit('users',
+  [...r.users].map(([id, u]) => ({ id, name: u.name, color: u.color, role: u.role })));
+
+async function setTitle(r, item) {
+  if (!/^https?:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\//i.test(item.url)) return;
+  try {
+    const res = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(item.url));
+    item.title = (await res.json()).title;
+    sendQueue(r);
+  } catch { /* se queda el enlace como título */ }
+}
 
 io.on('connection', socket => {
-  let id, name;
-  const room = () => rooms.get(id);
-  const system = text => io.to(id).emit('chat', { text });
+  let r, me, lastFx = 0, lastEmoji = 0;
+  const system = text => io.to(r.id).emit('chat', { text });
+  const manager = () => me && me.role !== 'viewer';
 
   socket.on('join', data => {
-    if (id || !data) return;
-    id = String(data.room).slice(0, 40);
-    name = String(data.name).trim().slice(0, 20) || 'Invitado';
-    if (!rooms.has(id)) rooms.set(id, { url: '', playing: false, time: 0, at: Date.now() });
+    if (me || !data) return;
+    const id = String(data.room).slice(0, 40);
+    const token = String(data.token).slice(0, 60);
+    r = rooms.get(id);
+    if (!r) rooms.set(id, r = { id, owner: token, admins: new Set(), users: new Map(), queue: [],
+      n: 0, url: '', playing: false, time: 0, at: Date.now(), next: 1 });
+    const base = String(data.name).replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 16) || 'Invitado';
+    const taken = name => [...r.users.values()].some(u => u.name.toLowerCase() === name.toLowerCase());
+    let name = base;
+    for (let i = 2; taken(name); i++) name = base + i;
+    const used = [...r.users.values()].map(u => u.color);
+    me = { name, token, color: colors.find(c => !used.includes(c)) || colors[r.users.size % colors.length],
+      role: token === r.owner ? 'owner' : r.admins.has(token) ? 'admin' : 'viewer' };
+    r.users.set(socket.id, me);
     socket.join(id);
-    socket.emit('state', snapshot(room()));
+    socket.emit('state', snapshot(r));
+    socket.emit('queue', r.queue);
+    sendUsers(r);
     system(`${name} entró a la sala`);
   });
 
   socket.on('video', url => {
-    if (!room() || !/^https?:\/\//i.test(url)) return;
-    Object.assign(room(), { url, playing: false, time: 0, at: Date.now() });
-    io.to(id).emit('state', snapshot(room()));
-    system(`${name} puso un video`);
+    if (manager() && isUrl(url)) play(r, url, false);
   });
 
   socket.on('control', c => {
-    if (!room() || !c || !Number.isFinite(c.time)) return;
-    Object.assign(room(), { playing: !!c.playing, time: c.time, at: Date.now() });
-    socket.to(id).emit('state', snapshot(room()));
+    if (!manager() || !c || c.n !== r.n || !Number.isFinite(c.time)) return;
+    Object.assign(r, { playing: !!c.playing, time: c.time, at: Date.now() });
+    socket.to(r.id).emit('state', snapshot(r));
+  });
+
+  // Todos pueden proponer videos; solo dueño y admins los quitan o reproducen
+  socket.on('add', urls => {
+    if (!me || !Array.isArray(urls)) return;
+    for (const url of urls.filter(isUrl).slice(0, 200 - r.queue.length)) {
+      const item = { id: r.next++, url, title: url, by: me.name };
+      r.queue.push(item);
+      if (urls.length <= 30) setTitle(r, item);
+    }
+    sendQueue(r);
+  });
+
+  function take(id) {
+    const i = r.queue.findIndex(q => q.id === id);
+    return i < 0 ? null : r.queue.splice(i, 1)[0];
+  }
+  socket.on('remove', id => { if (manager() && take(id)) sendQueue(r); });
+  socket.on('playItem', id => {
+    const item = manager() && take(id);
+    if (item) { play(r, item.url, true); sendQueue(r); }
+  });
+  socket.on('ended', n => {
+    if (!manager() || n !== r.n || !r.queue.length) return;
+    play(r, r.queue.shift().url, true);
+    sendQueue(r);
+  });
+
+  socket.on('role', id => {
+    const u = me?.role === 'owner' && r.users.get(id);
+    if (!u || u.role === 'owner') return;
+    u.role = u.role === 'admin' ? 'viewer' : 'admin';
+    u.role === 'admin' ? r.admins.add(u.token) : r.admins.delete(u.token);
+    sendUsers(r);
+    system(`${u.name} ahora es ${u.role === 'admin' ? 'admin' : 'espectador'}`);
   });
 
   socket.on('chat', text => {
+    if (!me) return;
     text = String(text).trim().slice(0, 500);
-    if (room() && text) io.to(id).emit('chat', { name, text });
+    if (!text) return;
+    const command = text.match(/^\/(\S+)\s*@?(\S*)/);
+    if (!command) return io.to(r.id).emit('chat', { name: me.name, color: me.color, text });
+    const [, action, target] = command;
+    const to = [...r.users.values()].find(u => u.name.toLowerCase() === target.toLowerCase());
+    if (!Object.hasOwn(actions, action) || !to)
+      return socket.emit('chat', { text: `Usa /${Object.keys(actions).join(', /')} seguido de @alguien que esté en la sala` });
+    if (Date.now() - lastFx < 4000) return socket.emit('chat', { text: 'Espera unos segundos' });
+    lastFx = Date.now();
+    const message = `@${me.name} ${actions[action]} @${to.name}`;
+    io.to(r.id).emit('fx', { action, text: message });
+    system(message);
+  });
+
+  socket.on('emoji', e => {
+    if (!me || !emojis.includes(e) || Date.now() - lastEmoji < 250) return;
+    lastEmoji = Date.now();
+    io.to(r.id).emit('emoji', e);
   });
 
   socket.on('disconnect', () => {
-    if (!id) return;
-    system(`${name} salió`);
-    if (!io.sockets.adapter.rooms.has(id)) rooms.delete(id);
+    if (!me) return;
+    r.users.delete(socket.id);
+    if (!r.users.size) return rooms.delete(r.id);
+    system(`${me.name} salió`);
+    // Si no queda nadie con permisos, el siguiente pasa a ser admin
+    const users = [...r.users.values()];
+    if (users.every(u => u.role === 'viewer')) { users[0].role = 'admin'; r.admins.add(users[0].token); }
+    sendUsers(r);
   });
 });
 
