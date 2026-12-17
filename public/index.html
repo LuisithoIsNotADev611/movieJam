@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>movieJam</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #232042; color: #f3efff; }
+  header, form { display: flex; gap: 8px; padding: 12px; }
+  header { align-items: center; justify-content: space-between; }
+  h1 { margin: 0; font-size: 22px; color: #ffc857; }
+  input { flex: 1; min-width: 0; padding: 10px; border: 0; border-radius: 6px; }
+  button { padding: 10px 14px; border: 0; border-radius: 6px; background: #ffc857; color: #232042; font-weight: 600; cursor: pointer; }
+  main { display: grid; grid-template-columns: 1fr 320px; }
+  video { width: 100%; aspect-ratio: 16/9; background: #000; }
+  aside { display: flex; flex-direction: column; height: 70vh; background: #302c58; }
+  #ytbox { aspect-ratio: 16/9; }
+  #ytbox iframe { width: 100%; height: 100%; border: 0; }
+  #messages { flex: 1; overflow-y: auto; padding: 12px; overflow-wrap: anywhere; }
+  #join { max-width: 420px; margin: 20vh auto; }
+  #unblock, #error { margin: 0 12px 12px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } aside { height: 45vh; } }
+</style>
+
+<form id="join">
+  <input id="name" placeholder="Tu apodo" maxlength="20" required>
+  <button>Entrar a la sala</button>
+</form>
+
+<div id="app" hidden>
+  <header><h1>movieJam</h1><button id="invite">Copiar invitación</button></header>
+  <main>
+    <section>
+      <video id="video" controls playsinline></video>
+      <div id="ytbox" hidden><div id="yt"></div></div>
+      <button id="unblock" hidden>Tocar para sincronizarme</button>
+      <p id="error" hidden>No se pudo cargar. Usa un enlace de YouTube o uno directo a un video .mp4, .webm o .m3u8.</p>
+      <form id="load">
+        <input id="url" type="url" placeholder="Pega el enlace del video" required>
+        <button>Poner video</button>
+      </form>
+    </section>
+    <aside>
+      <div id="messages"></div>
+      <form id="chat"><input id="text" placeholder="Escribe un mensaje" maxlength="500"><button>Enviar</button></form>
+    </aside>
+  </main>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script src="client.js"></script>
+</html>
