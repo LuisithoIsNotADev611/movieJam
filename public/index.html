@@ -19,6 +19,17 @@
   #messages { flex: 1; overflow-y: auto; padding: 12px; overflow-wrap: anywhere; }
   #join { max-width: 420px; margin: 20vh auto; }
   #unblock, #error { margin: 0 12px 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+  .row button, li button { padding: 4px 8px; background: #433e75; color: inherit; }
+  li { margin: 6px 12px; overflow-wrap: anywhere; }
+  .mention { background: #ffc85744; border-radius: 4px; }
+  #fx { position: fixed; right: 16px; bottom: 16px; pointer-events: none; z-index: 5; }
+  .card { max-width: 260px; margin-top: 8px; padding: 12px; border-radius: 12px; background: #fff; color: #232042; text-align: center; font-weight: 600; }
+  .card img { display: block; max-width: 100%; margin: auto; }
+  .card b { display: block; font-size: 56px; }
+  .float { position: fixed; bottom: 0; font-size: 40px; pointer-events: none; animation: up 3s ease-out forwards; }
+  @keyframes up { to { transform: translateY(-70vh); opacity: 0; } }
+  #hidden-player { position: fixed; left: -9999px; }
   [hidden] { display: none !important; }
   @media (max-width: 800px) { main { grid-template-columns: 1fr; } aside { height: 45vh; } }
 </style>
@@ -36,17 +47,23 @@
       <div id="ytbox" hidden><div id="yt"></div></div>
       <button id="unblock" hidden>Tocar para sincronizarme</button>
       <p id="error" hidden>No se pudo cargar. Usa un enlace de YouTube o uno directo a un video .mp4, .webm o .m3u8.</p>
+      <div id="reactions" class="row"></div>
       <form id="load">
         <input id="url" type="url" placeholder="Pega el enlace del video" required>
-        <button>Poner video</button>
+        <button id="now">Ver ahora</button><button name="queue">A la cola</button>
       </form>
+      <ol id="queue"></ol>
     </section>
     <aside>
+      <div id="users" class="row"></div>
       <div id="messages"></div>
-      <form id="chat"><input id="text" placeholder="Escribe un mensaje" maxlength="500"><button>Enviar</button></form>
+      <form id="chat"><input id="text" placeholder="Mensaje, @alguien o /bonk @alguien" maxlength="500"><button>Enviar</button></form>
     </aside>
   </main>
 </div>
+
+<div id="fx"></div>
+<div id="hidden-player"><div id="importer"></div></div>
 
 <script src="/socket.io/socket.io.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
