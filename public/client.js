@@ -39,9 +39,9 @@ function load(url) {
   } else video.src = url;
 }
 
-socket.on('connect', () => socket.emit('join', { room, name: $('name').value }));
+socket.on('connect', () => socket.emit('join', { room, token, name: $('name').value }));
 socket.on('state', next => {
-  const changed = next.url !== state.url;
+  const changed = next.n !== state.n;
   state = next;
   received = performance.now();
   if (changed && state.url) load(state.url);
@@ -50,29 +50,123 @@ socket.on('state', next => {
 
 // Solo se avisa al servidor si el cambio lo hizo la persona, no sync()
 function send(playing) {
+  if (myRole === 'viewer') return sync();
   const time = ytId ? yt.getCurrentTime() : video.currentTime;
   state = { ...state, playing, time };
   received = performance.now();
-  socket.emit('control', { playing, time });
+  socket.emit('control', { n: state.n, playing, time });
 }
 video.onplay = () => { if (!ytId && !state.playing) send(true); };
 video.onpause = () => { if (!ytId && state.playing && video.readyState > 2) send(false); };
 video.onseeked = () => { if (!ytId && Math.abs(video.currentTime - expected()) > 1) send(state.playing); };
 video.onloadedmetadata = sync;
+video.onended = () => { if (!ytId) socket.emit('ended', state.n); };
 video.onerror = () => { if (!ytId && video.getAttribute('src')) $('error').hidden = false; };
 setInterval(() => { if (ytId || (!video.seeking && video.readyState > 2)) sync(); }, 3000);
 
 $('unblock').onclick = () => { $('unblock').hidden = true; sync(); };
 
-socket.on('chat', ({ name, text }) => {
-  const p = document.createElement('p');
-  p.textContent = name ? `${name}: ${text}` : text;
+// ---------- Sala: usuarios, cola, chat y reacciones ----------
+let token, myRole = 'viewer', myName = '', users = [], queue = [];
+try {
+  token = sessionStorage.mj || (sessionStorage.mj = Math.random().toString(36).slice(2) + Date.now());
+} catch { token = Math.random().toString(36).slice(2); }
+
+const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
+const mention = name => { $('text').value += `@${name} `; $('text').focus(); };
+const labels = { owner: '👑', admin: '⭐', viewer: '' };
+
+socket.on('users', list => {
+  users = list;
+  const mine = list.find(u => u.id === socket.id);
+  myRole = mine.role;
+  myName = mine.name;
+  $('users').replaceChildren(...list.flatMap(u => {
+    const b = el('button', `${labels[u.role]} ${u.name}`, { onclick: () => mention(u.name) });
+    b.style.color = u.color;
+    if (myRole !== 'owner' || u.role === 'owner') return [b];
+    return [b, el('button', u.role === 'admin' ? 'Quitar admin' : 'Hacer admin', { onclick: () => socket.emit('role', u.id) })];
+  }));
+  $('now').hidden = myRole === 'viewer';
+  renderQueue();
+});
+
+socket.on('queue', list => { queue = list; renderQueue(); });
+function renderQueue() {
+  $('queue').replaceChildren(...queue.map(q => {
+    const li = el('li', `${q.title} (de ${q.by}) `);
+    if (myRole !== 'viewer') li.append(
+      el('button', 'Ver', { onclick: () => socket.emit('playItem', q.id) }), ' ',
+      el('button', 'Quitar', { onclick: () => socket.emit('remove', q.id) }));
+    return li;
+  }));
+}
+
+socket.on('chat', ({ name, color, text }) => {
+  const p = el('p', '');
+  if (name) {
+    const who = el('strong', `${name}: `);
+    who.style.color = color;
+    p.append(who);
+  }
+  for (const part of text.split(/(@[\p{L}\p{N}_-]+)/u)) {
+    const hit = users.some(u => '@' + u.name.toLowerCase() === part.toLowerCase());
+    p.append(hit ? el('span', part, { className: 'mention' }) : part);
+  }
+  if (name && text.toLowerCase().split(/\s+/).includes('@' + myName.toLowerCase())) p.className = 'mention';
   $('messages').append(p);
   $('messages').scrollTop = $('messages').scrollHeight;
 });
 
+const icons = { bonk: '🔨💥', abrazo: '🤗', tomate: '🍅', aplauso: '👏' };
+socket.on('fx', ({ action, text }) => {
+  const card = el('div', '', { className: 'card' });
+  const img = el('img', '', { src: `memes/${action}.png`, alt: '' });
+  img.onerror = () => img.replaceWith(el('b', icons[action]));
+  card.append(img, text);
+  $('fx').append(card);
+  setTimeout(() => card.remove(), 4000);
+});
+
+for (const e of ['😂', '❤️', '😮', '😢', '🔥', '👏'])
+  $('reactions').append(el('button', e, { type: 'button', onclick: () => socket.emit('emoji', e) }));
+socket.on('emoji', e => {
+  const span = el('span', e, { className: 'float' });
+  span.style.left = 5 + Math.random() * 60 + '%';
+  document.body.append(span);
+  setTimeout(() => span.remove(), 3000);
+});
+
+// Importa una lista pública de YouTube usando un reproductor oculto
+let importer;
+function importList(list) {
+  if (!window.YT?.Player) return;
+  const run = () => {
+    importer.cuePlaylist({ list, listType: 'playlist' });
+    let tries = 0;
+    const wait = setInterval(() => {
+      const ids = importer.getPlaylist();
+      if (ids?.length) socket.emit('add', ids.map(id => `https://youtu.be/${id}`));
+      if (ids?.length || ++tries > 20) clearInterval(wait);
+      if (!ids?.length && tries > 20) alert('No se pudo importar la lista. ¿Es pública?');
+    }, 500);
+  };
+  if (importer) { importer.stopVideo(); importer.destroy(); }
+  const box = el('div', '');
+  $('hidden-player').replaceChildren(box);
+  importer = new YT.Player(box, { events: { onReady: run } });
+}
+
 $('join').onsubmit = e => { e.preventDefault(); $('join').hidden = true; $('app').hidden = false; socket.connect(); };
-$('load').onsubmit = e => { e.preventDefault(); socket.emit('video', $('url').value.trim()); $('url').value = ''; };
+$('load').onsubmit = e => {
+  e.preventDefault();
+  const url = $('url').value.trim();
+  const list = /(youtube\.com|youtu\.be)\//.test(url) && new URL(url).searchParams.get('list');
+  if (e.submitter?.name !== 'queue' && myRole !== 'viewer') socket.emit('video', url);
+  else if (list) importList(list);
+  else socket.emit('add', [url]);
+  $('url').value = '';
+};
 $('chat').onsubmit = e => { e.preventDefault(); socket.emit('chat', $('text').value); $('text').value = ''; };
 $('invite').onclick = () => navigator.clipboard.writeText(location.href)
   .then(() => $('invite').textContent = 'Enlace copiado')
@@ -100,6 +194,7 @@ window.onYouTubeIframeAPIReady = () => {
       onReady: () => { ytReady = true; if (ytId) loadYT(); },
       onStateChange: ({ data }) => {
         if (!ytId) return;
+        if (data === YT.PlayerState.ENDED) socket.emit('ended', state.n);
         if (data === YT.PlayerState.PLAYING && !state.playing) send(true);
         if (data === YT.PlayerState.PAUSED && state.playing) send(false);
       },
