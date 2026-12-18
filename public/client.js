@@ -4,8 +4,7 @@ const socket = io({ autoConnect: false });
 let state = { url: '', playing: false, time: 0 };
 let received = 0, hls;
 
-const room = location.hash.slice(1) || Math.random().toString(36).slice(2, 8);
-location.hash = room;
+let joinData = null; // datos de la sala actual, para reconectar solo
 
 // Segundo en el que debería ir mi reproductor
 const expected = () => state.time + (state.playing ? (performance.now() - received) / 1000 : 0);
@@ -39,7 +38,22 @@ function load(url) {
   } else video.src = url;
 }
 
-socket.on('connect', () => socket.emit('join', { room, token, name: $('name').value }));
+socket.on('connect', () => joinData && socket.emit('join', joinData));
+socket.on('joined', ({ room }) => {
+  joinData = { ...joinData, room, create: false };
+  history.replaceState(null, '', '#' + room);
+  $('chip').textContent = room;
+  $('landing').hidden = true;
+  $('app').hidden = false;
+});
+socket.on('joinError', message => {
+  joinData = null;
+  socket.disconnect();
+  $('app').hidden = true;
+  $('landing').hidden = false;
+  $('code-row').hidden = false;
+  $('join-error').textContent = message;
+});
 socket.on('state', next => {
   const changed = next.n !== state.n;
   state = next;
@@ -115,14 +129,20 @@ socket.on('chat', ({ name, color, text }) => {
   }
   if (name && text.toLowerCase().split(/\s+/).includes('@' + myName.toLowerCase())) p.className = 'mention';
   $('messages').append(p);
+  if (document.fullscreenElement) {
+    const toast = p.cloneNode(true);
+    $('toasts').append(toast);
+    while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
+    setTimeout(() => toast.remove(), 7000);
+  }
   $('messages').scrollTop = $('messages').scrollHeight;
 });
 
 const icons = { bonk: '🔨💥', abrazo: '🤗', tomate: '🍅', aplauso: '👏' };
-socket.on('fx', ({ action, text }) => {
+socket.on('fx', ({ action, text, icon }) => {
   const card = el('div', '', { className: 'card' });
   const img = el('img', '', { src: `memes/${action}.png`, alt: '' });
-  img.onerror = () => img.replaceWith(el('b', icons[action]));
+  img.onerror = () => img.replaceWith(el('b', icon || icons[action]));
   card.append(img, text);
   $('fx').append(card);
   setTimeout(() => card.remove(), 4000);
@@ -132,8 +152,8 @@ for (const e of ['😂', '❤️', '😮', '😢', '🔥', '👏'])
   $('reactions').append(el('button', e, { type: 'button', onclick: () => socket.emit('emoji', e) }));
 socket.on('emoji', e => {
   const span = el('span', e, { className: 'float' });
-  span.style.left = 5 + Math.random() * 60 + '%';
-  document.body.append(span);
+  span.style.left = 5 + Math.random() * 85 + '%';
+  $('overlay').append(span);
   setTimeout(() => span.remove(), 3000);
 });
 
@@ -157,7 +177,29 @@ function importList(list) {
   importer = new YT.Player(box, { events: { onReady: run } });
 }
 
-$('join').onsubmit = e => { e.preventDefault(); $('join').hidden = true; $('app').hidden = false; socket.connect(); };
+// Inicio: crear sala o unirse con código
+const startCode = location.hash.slice(1).toUpperCase();
+if (startCode) { $('code').value = startCode; $('code-row').hidden = false; }
+$('join').onsubmit = e => {
+  e.preventDefault();
+  $('join-error').textContent = '';
+  const create = e.submitter?.id !== 'enter';
+  if (!create && $('code-row').hidden) { $('code-row').hidden = false; return $('code').focus(); }
+  const code = $('code').value.trim().toUpperCase();
+  if (!create && !code) return $('join-error').replaceChildren('Escribe el código de la sala.');
+  joinData = { token, create, room: code, name: $('name').value };
+  socket.connect();
+  if (socket.connected) socket.emit('join', joinData);
+};
+
+$('fullscreen').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else $('stage').requestFullscreen?.().catch(() => {});
+};
+document.onfullscreenchange = () => {
+  $('fullscreen').textContent = document.fullscreenElement ? 'Salir de pantalla completa' : '⛶ Pantalla completa';
+  $('toasts').replaceChildren();
+};
 $('load').onsubmit = e => {
   e.preventDefault();
   const url = $('url').value.trim();
@@ -168,6 +210,7 @@ $('load').onsubmit = e => {
   $('url').value = '';
 };
 $('chat').onsubmit = e => { e.preventDefault(); socket.emit('chat', $('text').value); $('text').value = ''; };
+$('chip').onclick = () => navigator.clipboard.writeText($('chip').textContent).catch(() => {});
 $('invite').onclick = () => navigator.clipboard.writeText(location.href)
   .then(() => $('invite').textContent = 'Enlace copiado')
   .catch(() => prompt('Copia este enlace', location.href));
@@ -189,7 +232,7 @@ function youtubeId(url) {
 // YouTube llama a esta función cuando su API está lista
 window.onYouTubeIframeAPIReady = () => {
   yt = new YT.Player('yt', {
-    playerVars: { playsinline: 1, rel: 0 },
+    playerVars: { playsinline: 1, rel: 0, fs: 0 },
     events: {
       onReady: () => { ytReady = true; if (ytId) loadYT(); },
       onStateChange: ({ data }) => {
