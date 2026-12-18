@@ -18,7 +18,18 @@ const actions = {
   corazon: ['le manda amor a', '💖'], palomitas: ['le pasó las palomitas a', '🍿'], shh: ['manda callar a', '🤫'],
 };
 const help = 'Con @alguien: /' + Object.keys(actions).join(', /') + '. Sin nadie: /dado, /moneda, /ayuda';
-const emojis = ['😂', '❤️', '😮', '😢', '🔥', '👏'];
+const groups = [
+  { name: 'Favoritas', emojis: ['😂', '❤️', '😮', '😢', '🔥', '👏'] },
+  { name: 'Gatos', emojis: ['😺', '😹', '😻', '🙀', '😿', '😾', '🐱', '🐈'] },
+  { name: 'De cine', emojis: ['🍿', '🎬', '😴', '🥱', '🤯', '😱', '👀', '🥺', '😭', '💀', '🤣', '🥰', '😡', '🙌', '🫶', '🤡', '👍', '👎'] },
+];
+const emojis = groups.flatMap(g => g.emojis);
+const commands = [
+  ...Object.entries(actions).map(([name, [hint, icon]]) => ({ name, icon, hint: hint + ' @alguien', target: true })),
+  { name: 'dado', icon: '🎲', hint: 'lanza un dado', target: false },
+  { name: 'moneda', icon: '🪙', hint: 'cara o cruz', target: false },
+  { name: 'ayuda', icon: '❓', hint: 'lista los comandos', target: false },
+];
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const code = () => Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
 const isUrl = u => typeof u === 'string' && u.length < 500 && /^https?:\/\//i.test(u);
@@ -68,6 +79,7 @@ io.on('connection', socket => {
     r.users.set(socket.id, me);
     socket.join(id);
     socket.emit('joined', { room: id });
+    socket.emit('config', { commands, groups });
     socket.emit('state', snapshot(r));
     socket.emit('queue', r.queue);
     sendUsers(r);
