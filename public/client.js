@@ -40,11 +40,13 @@ function load(url) {
 
 socket.on('connect', () => joinData && socket.emit('join', joinData));
 socket.on('joined', ({ room }) => {
+  const created = joinData.create;
   joinData = { ...joinData, room, create: false };
   history.replaceState(null, '', '#' + room);
   $('chip').textContent = room;
   $('landing').hidden = true;
   $('app').hidden = false;
+  if (created) setTimeout(() => boom({ particleCount: 140, spread: 100 }), 300);
 });
 socket.on('joinError', message => {
   joinData = null;
@@ -98,6 +100,7 @@ socket.on('users', list => {
   $('users').replaceChildren(...list.flatMap(u => {
     const b = el('button', `${labels[u.role]} ${u.name}`, { onclick: () => mention(u.name) });
     b.style.color = u.color;
+    b.style.boxShadow = `inset 0 0 0 1px ${u.color}`;
     if (myRole !== 'owner' || u.role === 'owner') return [b];
     return [b, el('button', u.role === 'admin' ? 'Quitar admin' : 'Hacer admin', { onclick: () => socket.emit('role', u.id) })];
   }));
@@ -129,7 +132,8 @@ socket.on('chat', ({ name, color, text }) => {
   }
   if (name && text.toLowerCase().split(/\s+/).includes('@' + myName.toLowerCase())) p.className = 'mention';
   $('messages').append(p);
-  if (document.fullscreenElement) {
+  if (window.anime) anime({ targets: p, opacity: [0, 1], translateY: [8, 0], duration: 250, easing: 'easeOutQuad' });
+  if (document.fullscreenElement && prefs.chatFs) {
     const toast = p.cloneNode(true);
     $('toasts').append(toast);
     while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
@@ -138,23 +142,148 @@ socket.on('chat', ({ name, color, text }) => {
   $('messages').scrollTop = $('messages').scrollHeight;
 });
 
+// ---------- Preferencias ----------
+const defaults = { chatFs: true, fx: true, floats: true, barFs: true };
+let prefs = { ...defaults };
+try { prefs = { ...defaults, ...JSON.parse(localStorage.mjPrefs || '{}') }; } catch { /* sin almacenamiento */ }
+function applyPrefs() {
+  document.body.classList.toggle('no-bar', !prefs.barFs);
+  for (const key in prefs) $('pref-' + key).checked = prefs[key];
+}
+document.querySelectorAll('#settings input').forEach(input => input.onchange = () => {
+  prefs[input.id.slice(5)] = input.checked;
+  try { localStorage.mjPrefs = JSON.stringify(prefs); } catch { /* sin almacenamiento */ }
+  applyPrefs();
+});
+applyPrefs();
+$('gear').onclick = $('gear-bar').onclick = () => $('settings').showModal();
+
+// ---------- Reacciones, comandos y efectos ----------
 const icons = { bonk: '🔨💥', abrazo: '🤗', tomate: '🍅', aplauso: '👏' };
+let commands = [], favorites = [], fire;
+
+const boom = (options = {}) => {
+  if (!window.confetti) return;
+  fire ||= confetti.create($('fireworks'), { resize: true, useWorker: false });
+  fire({ particleCount: 90, spread: 80, origin: { y: 0.7 }, ...options });
+};
+
+function react(emoji) {
+  socket.emit('emoji', emoji);
+  $('picker').hidden = true;
+}
+
+socket.on('config', ({ commands: list, groups }) => {
+  commands = list;
+  favorites = groups[0].emojis;
+  const button = (e, i) => el('button', e, { type: 'button', className: 'emo', title: i < 9 ? `Tecla ${i + 1}` : '', onclick: () => react(e) });
+  $('reactions').replaceChildren(...favorites.map(button));
+  $('picker').replaceChildren(...groups.flatMap(g => {
+    const grid = el('div', '', { className: 'grid' });
+    grid.append(...g.emojis.map(e => el('button', e, { type: 'button', onclick: () => react(e) })));
+    return [el('h4', g.name), grid];
+  }));
+});
+$('more').onclick = () => { $('picker').hidden = !$('picker').hidden; };
+document.addEventListener('click', e => { if (!e.target.closest('#picker, #more')) $('picker').hidden = true; });
+
 socket.on('fx', ({ action, text, icon }) => {
+  if (!prefs.fx) return;
   const card = el('div', '', { className: 'card' });
   const img = el('img', '', { src: `memes/${action}.png`, alt: '' });
   img.onerror = () => img.replaceWith(el('b', icon || icons[action]));
   card.append(img, text);
   $('fx').append(card);
+  if (window.anime) anime({ targets: card, scale: [0.5, 1], rotate: [-8, 0], opacity: [0, 1], duration: 700, easing: 'easeOutElastic(1, .7)' });
   setTimeout(() => card.remove(), 4000);
+  if (['aplauso', 'cohete', 'pastel', 'corazon', 'pizza'].includes(action)) boom();
 });
 
-for (const e of ['😂', '❤️', '😮', '😢', '🔥', '👏'])
-  $('reactions').append(el('button', e, { type: 'button', onclick: () => socket.emit('emoji', e) }));
 socket.on('emoji', e => {
+  if (!prefs.floats) return;
   const span = el('span', e, { className: 'float' });
   span.style.left = 5 + Math.random() * 85 + '%';
   $('overlay').append(span);
-  setTimeout(() => span.remove(), 3000);
+  if (!window.anime) return setTimeout(() => span.remove(), 3000);
+  span.style.animation = 'none';
+  anime({
+    targets: span, translateY: -$('overlay').clientHeight * 0.85, translateX: [0, (Math.random() - 0.5) * 90],
+    opacity: [1, 0], scale: [0.6, 1.5], duration: 2600 + Math.random() * 900, easing: 'easeOutSine',
+    complete: () => span.remove(),
+  });
+});
+
+// ---------- Autocompletado de / y @ ----------
+const box = $('suggest'), input = $('text');
+let items = [], selected = 0, range = [0, 0];
+
+function suggest() {
+  const pos = input.selectionStart, before = input.value.slice(0, pos);
+  let m, list = [];
+  if ((m = before.match(/^\/(\S*)$/))) {
+    range = [0, pos];
+    list = commands.filter(c => c.name.startsWith(m[1].toLowerCase()))
+      .map(c => ({ label: `${c.icon} /${c.name}`, hint: c.hint, text: `/${c.name} ${c.target ? '@' : ''}`, again: c.target }));
+  } else if ((m = before.match(/(?:^|\s)@([\p{L}\p{N}_-]*)$/u))) {
+    range = [pos - m[1].length - 1, pos];
+    list = users.filter(u => u.name.toLowerCase().startsWith(m[1].toLowerCase()))
+      .map(u => ({ label: '@' + u.name, hint: { owner: 'dueño', admin: 'admin', viewer: '' }[u.role], text: '@' + u.name + ' ', color: u.color }));
+  }
+  // Si ya escribiste el nombre completo, Enter envía el mensaje en vez de completar
+  if (list.length === 1 && list[0].label.toLowerCase().endsWith(m[0].trim().toLowerCase()) && !list[0].again) list = [];
+  items = list.slice(0, 8);
+  selected = Math.min(selected, Math.max(items.length - 1, 0));
+  box.hidden = !items.length;
+  box.replaceChildren(...items.map((item, i) => {
+    const b = el('button', item.label, { type: 'button', className: i === selected ? 'on' : '' });
+    if (item.color) b.style.color = item.color;
+    b.append(el('small', item.hint || ''));
+    b.onmousedown = e => { e.preventDefault(); choose(i); };
+    return b;
+  }));
+}
+
+function choose(i) {
+  const item = items[i];
+  if (!item) return;
+  const value = input.value;
+  input.value = value.slice(0, range[0]) + item.text + value.slice(range[1]);
+  input.setSelectionRange(range[0] + item.text.length, range[0] + item.text.length);
+  selected = 0;
+  suggest();
+}
+
+input.addEventListener('input', () => { selected = 0; suggest(); });
+input.addEventListener('click', suggest);
+input.addEventListener('blur', () => { box.hidden = true; });
+input.addEventListener('keydown', e => {
+  if (box.hidden) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    selected = (selected + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+    suggest();
+  } else if (e.key === 'Tab' || e.key === 'Enter') {
+    e.preventDefault();
+    choose(selected);
+  } else if (e.key === 'Escape') box.hidden = true;
+});
+$('chat').addEventListener('submit', () => { box.hidden = true; });
+
+// ---------- Pantalla completa: barra que se oculta y atajos ----------
+let idle;
+$('stage').onmousemove = () => {
+  $('stage').classList.remove('idle');
+  clearTimeout(idle);
+  if (document.fullscreenElement) idle = setTimeout(() => {
+    if ($('picker').hidden && !$('settings').open) $('stage').classList.add('idle');
+  }, 3000);
+};
+document.addEventListener('keydown', e => {
+  if (e.target.closest?.('input, dialog') || e.ctrlKey || e.metaKey || e.altKey || $('app').hidden) return;
+  const key = e.key.toLowerCase();
+  if (key === 'f') $('fullscreen').click();
+  else if (key === 'c') $('pref-chatFs').click();
+  else if (/^[1-9]$/.test(key) && favorites[key - 1]) react(favorites[key - 1]);
 });
 
 // Importa una lista pública de YouTube usando un reproductor oculto
@@ -283,3 +412,15 @@ setInterval(() => {
   }
   last = { time, at };
 }, 500);
+
+// ---------- Inicio animado ----------
+const words = ['películas', 'series', 'anime', 'videos', 'maratones'];
+let w = 0;
+setInterval(() => {
+  const span = $('word');
+  const next = () => { span.textContent = words[++w % words.length]; };
+  if (!window.anime) return next();
+  anime({ targets: span, opacity: 0, translateY: -10, duration: 200, easing: 'easeInQuad',
+    complete: () => { next(); anime({ targets: span, opacity: [0, 1], translateY: [10, 0], duration: 300, easing: 'easeOutQuad' }); } });
+}, 2400);
+if (window.anime) anime({ targets: '.hero > *', translateY: [26, 0], opacity: [0, 1], delay: anime.stagger(90), duration: 800, easing: 'easeOutExpo' });
