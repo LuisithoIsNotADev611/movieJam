@@ -1,5 +1,4 @@
 # movieJam
-movieJam is an experimental website created by Claude. At this moment, is an app that allow to users watch any videos online synchroniced.
 
 1. Instala Node.js 18 o superior.
 2. En esta carpeta: `npm install` y luego `npm start`.

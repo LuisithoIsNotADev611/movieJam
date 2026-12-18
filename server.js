@@ -9,8 +9,18 @@ app.use(express.static(__dirname + '/public'));
 
 const rooms = new Map(); // en memoria: se borra al reiniciar
 const colors = ['#ffc857', '#6ee7b7', '#7dd3fc', '#f9a8d4', '#c4b5fd', '#fca5a5', '#bef264', '#fdba74'];
-const actions = { bonk: 'le ha pegado a', abrazo: 'abraza a', tomate: 'le lanzó un tomate a', aplauso: 'aplaude a' };
+// comando: [texto, icono que sale en pantalla]
+const actions = {
+  bonk: ['le ha pegado a', '🔨💥'], abrazo: ['abraza a', '🤗'], tomate: ['le lanzó un tomate a', '🍅'],
+  aplauso: ['aplaude a', '👏'], beso: ['le dio un beso a', '😘'], patada: ['le dio una patada a', '🦶💢'],
+  pastel: ['le lanzó un pastel a', '🎂'], cosquillas: ['le hace cosquillas a', '🤭'], saludo: ['saluda a', '👋'],
+  pizza: ['le regaló una pizza a', '🍕'], fantasma: ['asustó a', '👻'], cohete: ['lanzó a la luna a', '🚀'],
+  corazon: ['le manda amor a', '💖'], palomitas: ['le pasó las palomitas a', '🍿'], shh: ['manda callar a', '🤫'],
+};
+const help = 'Con @alguien: /' + Object.keys(actions).join(', /') + '. Sin nadie: /dado, /moneda, /ayuda';
 const emojis = ['😂', '❤️', '😮', '😢', '🔥', '👏'];
+const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const code = () => Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
 const isUrl = u => typeof u === 'string' && u.length < 500 && /^https?:\/\//i.test(u);
 
 const now = r => r.time + (r.playing ? (Date.now() - r.at) / 1000 : 0);
@@ -40,9 +50,12 @@ io.on('connection', socket => {
 
   socket.on('join', data => {
     if (me || !data) return;
-    const id = String(data.room).slice(0, 40);
     const token = String(data.token).slice(0, 60);
+    let id = String(data.room || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+    if (data.create) do id = code(); while (rooms.has(id));
     r = rooms.get(id);
+    if (!r && !data.create) return socket.emit('joinError', 'No encontramos esa sala. Revisa el código o crea una nueva.');
+    clearTimeout(r?.timer);
     if (!r) rooms.set(id, r = { id, owner: token, admins: new Set(), users: new Map(), queue: [],
       n: 0, url: '', playing: false, time: 0, at: Date.now(), next: 1 });
     const base = String(data.name).replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 16) || 'Invitado';
@@ -54,6 +67,7 @@ io.on('connection', socket => {
       role: token === r.owner ? 'owner' : r.admins.has(token) ? 'admin' : 'viewer' };
     r.users.set(socket.id, me);
     socket.join(id);
+    socket.emit('joined', { room: id });
     socket.emit('state', snapshot(r));
     socket.emit('queue', r.queue);
     sendUsers(r);
@@ -111,14 +125,18 @@ io.on('connection', socket => {
     if (!text) return;
     const command = text.match(/^\/(\S+)\s*@?(\S*)/);
     if (!command) return io.to(r.id).emit('chat', { name: me.name, color: me.color, text });
-    const [, action, target] = command;
+    const action = command[1].toLowerCase(), target = command[2];
+    const say = t => io.to(r.id).emit('chat', { text: t });
+    if (action === 'ayuda') return socket.emit('chat', { text: help });
+    if (action === 'dado') return say(`🎲 ${me.name} sacó un ${1 + Math.floor(Math.random() * 6)}`);
+    if (action === 'moneda') return say(`🪙 ${me.name} lanzó una moneda: ${Math.random() < 0.5 ? 'cara' : 'cruz'}`);
     const to = [...r.users.values()].find(u => u.name.toLowerCase() === target.toLowerCase());
     if (!Object.hasOwn(actions, action) || !to)
-      return socket.emit('chat', { text: `Usa /${Object.keys(actions).join(', /')} seguido de @alguien que esté en la sala` });
+      return socket.emit('chat', { text: `No entendí ese comando. ${help}` });
     if (Date.now() - lastFx < 4000) return socket.emit('chat', { text: 'Espera unos segundos' });
     lastFx = Date.now();
-    const message = `@${me.name} ${actions[action]} @${to.name}`;
-    io.to(r.id).emit('fx', { action, text: message });
+    const message = `@${me.name} ${actions[action][0]} @${to.name}`;
+    io.to(r.id).emit('fx', { action, icon: actions[action][1], text: message });
     system(message);
   });
 
@@ -131,7 +149,7 @@ io.on('connection', socket => {
   socket.on('disconnect', () => {
     if (!me) return;
     r.users.delete(socket.id);
-    if (!r.users.size) return rooms.delete(r.id);
+    if (!r.users.size) { r.timer = setTimeout(() => rooms.delete(r.id), 120000); r.timer.unref(); return; }
     system(`${me.name} salió`);
     // Si no queda nadie con permisos, el siguiente pasa a ser admin
     const users = [...r.users.values()];
