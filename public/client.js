@@ -30,7 +30,7 @@ function load(url) {
   ytId = youtubeId(url);
   video.hidden = !!ytId;
   $('ytbox').hidden = !ytId;
-  if (ytId) return loadYT();
+  if (ytId) { if (ytApi) makeYT(); return loadYT(); }
   if (url.includes('.m3u8') && window.Hls && Hls.isSupported()) {
     hls = new Hls();
     hls.loadSource(url);
@@ -288,16 +288,19 @@ document.addEventListener('keydown', e => {
 
 // Importa una lista pública de YouTube usando un reproductor oculto
 let importer;
-function importList(list) {
+function importList(list, start) {
   if (!window.YT?.Player) return;
   const run = () => {
     importer.cuePlaylist({ list, listType: 'playlist' });
     let tries = 0;
     const wait = setInterval(() => {
       const ids = importer.getPlaylist();
-      if (ids?.length) socket.emit('add', ids.map(id => `https://youtu.be/${id}`));
-      if (ids?.length || ++tries > 20) clearInterval(wait);
-      if (!ids?.length && tries > 20) alert('No se pudo importar la lista. ¿Es pública?');
+      if (ids?.length) {
+        socket.emit('add', ids.map(id => `https://youtu.be/${id}`));
+        if (start) socket.emit('playFirst');
+      }
+      if (ids?.length || ++tries > 30) clearInterval(wait);
+      if (!ids?.length && tries > 30) alert('No se pudo importar la lista. Revisa que sea pública (o no listada).');
     }, 500);
   };
   if (importer) { importer.stopVideo(); importer.destroy(); }
@@ -333,8 +336,11 @@ $('load').onsubmit = e => {
   e.preventDefault();
   const url = $('url').value.trim();
   const list = /(youtube\.com|youtu\.be)\//.test(url) && new URL(url).searchParams.get('list');
-  if (e.submitter?.name !== 'queue' && myRole !== 'viewer') socket.emit('video', url);
-  else if (list) importList(list);
+  let hasVideo = false;
+  try { hasVideo = new URL(url).searchParams.has('v'); } catch { /* enlace inválido */ }
+  const toQueue = e.submitter?.name === 'queue' || myRole === 'viewer';
+  if (list && (toQueue || !hasVideo)) importList(list, !toQueue);
+  else if (!toQueue) socket.emit('video', url);
   else socket.emit('add', [url]);
   $('url').value = '';
 };
@@ -345,7 +351,7 @@ $('invite').onclick = () => navigator.clipboard.writeText(location.href)
   .catch(() => prompt('Copia este enlace', location.href));
 
 // ---------- YouTube ----------
-let yt, ytReady = false, ytId = null, last = null;
+let yt, ytApi = false, ytReady = false, ytId = null, last = null;
 
 function youtubeId(url) {
   try {
@@ -359,7 +365,9 @@ function youtubeId(url) {
 }
 
 // YouTube llama a esta función cuando su API está lista
-window.onYouTubeIframeAPIReady = () => {
+window.onYouTubeIframeAPIReady = () => { ytApi = true; if (ytId) makeYT(); };
+function makeYT() {
+  if (yt) return;
   yt = new YT.Player('yt', {
     playerVars: { playsinline: 1, rel: 0, fs: 0 },
     events: {
