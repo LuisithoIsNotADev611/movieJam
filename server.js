@@ -116,6 +116,9 @@ io.on('connection', socket => {
     const item = manager() && take(id);
     if (item) { play(r, item.url, true); sendQueue(r); }
   });
+  socket.on('playFirst', () => {
+    if (manager() && r.queue.length) { play(r, r.queue.shift().url, true); sendQueue(r); }
+  });
   socket.on('ended', n => {
     if (!manager() || n !== r.n || !r.queue.length) return;
     play(r, r.queue.shift().url, true);
